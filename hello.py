@@ -1,1021 +1,1234 @@
 
 import cv2 as cv
 import numpy as np
+import tkinter as tk
+from tkinter import colorchooser
+import math
 
 
-# ==================================================
-# 1. CANVAS AND APPLICATION SETTINGS
-# ==================================================
+# =========================================================
+# 1. APPLICATION SETTINGS
+# =========================================================
 
-HEIGHT, WIDTH = 600, 900
+WINDOW_NAME = "My Paint App"
 
-img = np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8)
-drawing_mask = np.zeros((HEIGHT, WIDTH), dtype=np.uint8)
+WIDTH = 1100
+HEIGHT = 600
+TOOLBAR_HEIGHT = 80
 
-highlighter_layer = np.zeros_like(img)
-highlighter_mask = np.zeros((HEIGHT, WIDTH), dtype=np.uint8)
+CANVAS_BG_LIGHT = (250, 250, 250)
+CANVAS_BG_DARK = (35, 35, 35)
 
-dark_mode = True
-mode = "brush"
-current_color = (255, 255, 255)
+dark_mode = False
+background = CANVAS_BG_LIGHT
+
+canvas = np.full(
+    (HEIGHT, WIDTH, 3),
+    background,
+    dtype=np.uint8
+)
+
+current_tool = "Brush"
+selected_color = (30, 30, 30)
+stroke_size = 4
+font_size = 0.8
 
 drawing = False
-previous_x, previous_y = -1, -1
-mouse_x, mouse_y = -1, -1
+last_point = None
+mouse_position = (-100, -100)
 
-toolbar_width = 90
-
-
-# ==================================================
-# 2. BUTTON POSITIONS
-# ==================================================
-
-brush_button = (45, 55)
-pen_button = (45, 125)
-highlighter_button = (45, 195)
-text_button = (45, 265)
-
-font_plus_button = (45, 335)
-font_minus_button = (45, 405)
-
-clear_button = (45, 555)
-theme_button = (855, 515)
+# Fountain pen state
+previous_thickness = None
 
 
-# ==================================================
-# 3. COLOUR PALETTE
-# ==================================================
+# =========================================================
+# 2. TEXT STATE
+# =========================================================
 
-palette = [
-    ((855, 55), (0, 0, 255)),       # Red
-    ((855, 125), (0, 255, 0)),      # Green
-    ((855, 195), (255, 0, 0)),     # Blue
-    ((855, 265), (0, 255, 255)),   # Yellow
-    ((855, 335), (255, 255, 255)), # White
-    ((855, 405), (0, 0, 0))        # Black
+text_box = None
+text_content = ""
+text_start = None
+text_dragging = False
+text_editing = False
+
+
+# =========================================================
+# 3. TOOLBAR LAYOUT
+# =========================================================
+
+TOOLBAR_BG = (239, 238, 235)
+TOOLBAR_LINE = (210, 208, 204)
+
+TOOL_BUTTONS = {
+    "Fountain": (335, 40),
+    "Brush": (390, 40),
+    "Pen": (445, 40),
+    "Highlighter": (500, 40),
+    "Eraser": (555, 40),
+    "Text": (610, 40),
+}
+
+PALETTE = [
+    (35, 35, 35),
+    (105, 105, 105),
+    (185, 185, 185),
+    (200, 110, 20),
+    (65, 65, 220),
+    (55, 145, 45),
+    (40, 165, 220),
 ]
 
+PALETTE_POSITIONS = [
+    (665 + i * 42, 40)
+    for i in range(len(PALETTE))
+]
 
-# ==================================================
-# 4. TEXT TOOL SETTINGS
-# ==================================================
+ADD_COLOR_POSITION = (960, 40)
 
-text_input = ""
-text_box = None
+STROKE_MINUS_POSITION = (1010, 40)
+STROKE_PLUS_POSITION = (1060, 40)
 
-font_size = 0.7
-font_thickness = 2
-
-creating_text_box = False
-editing_text = False
-resizing_text = False
-
-box_start = None
-active_handle = None
-
-MIN_BOX_WIDTH = 40
-MIN_BOX_HEIGHT = 30
-HANDLE_SIZE = 8
-TEXT_PADDING = 7
+THEME_POSITION = (1080, 15)
+CLEAR_POSITION = (35, 40)
 
 
-# ==================================================
-# 5. HELPER FUNCTIONS
-# ==================================================
+# =========================================================
+# 4. HELPER FUNCTIONS
+# =========================================================
+
+def get_text_color():
+
+    return (
+        (245, 245, 245)
+        if dark_mode
+        else (25, 25, 25)
+    )
+
+
+def draw_centered_text(
+    image,
+    text,
+    center,
+    scale=0.45,
+    color=(40, 40, 40),
+    thickness=1
+):
+
+    size = cv.getTextSize(
+        text,
+        cv.FONT_HERSHEY_SIMPLEX,
+        scale,
+        thickness
+    )[0]
+
+    x = center[0] - size[0] // 2
+    y = center[1] + size[1] // 2
+
+    cv.putText(
+        image,
+        text,
+        (x, y),
+        cv.FONT_HERSHEY_SIMPLEX,
+        scale,
+        color,
+        thickness,
+        cv.LINE_AA
+    )
+
 
 def inside_circle(x, y, center, radius):
 
-    cx, cy = center
-
-    return (x - cx) ** 2 + (y - cy) ** 2 <= radius ** 2
-
-
-def darken_color(color):
-
-    return tuple(int(channel * 0.65) for channel in color)
-
-
-def inside_canvas(x, y):
-
-    return toolbar_width < x < 810 and 15 < y < 585
-
-
-def draw_tool_button(canvas, center, label,
-                     active=False, hovered=False):
-
-    if active:
-        color = (0, 180, 0)
-    else:
-        color = (90, 90, 90)
-
-    if hovered:
-        color = darken_color(color)
-
-    cv.circle(canvas, center, 23, color, -1)
-    cv.circle(canvas, center, 23, (220, 220, 220), 2)
-
-    size = cv.getTextSize(
-        label,
-        cv.FONT_HERSHEY_SIMPLEX,
-        0.55,
-        2
-    )[0]
-
-    tx = center[0] - size[0] // 2
-    ty = center[1] + size[1] // 2
-
-    cv.putText(
-        canvas,
-        label,
-        (tx, ty),
-        cv.FONT_HERSHEY_SIMPLEX,
-        0.55,
-        (255, 255, 255),
-        2
+    return (
+        (x - center[0]) ** 2
+        + (y - center[1]) ** 2
+        <= radius ** 2
     )
 
 
-def draw_color_button(canvas, center, color,
-                      selected=False, hovered=False):
+def inside_rect(x, y, rect):
 
-    display_color = color
+    x1, y1, x2, y2 = rect
 
-    if hovered:
-        display_color = darken_color(color)
-
-    cv.circle(canvas, center, 19, display_color, -1)
-
-    if selected:
-        cv.circle(canvas, center, 24, (255, 255, 255), 3)
-
-    elif hovered:
-        cv.circle(canvas, center, 22, (255, 255, 255), 2)
-
-    else:
-        cv.circle(canvas, center, 21, (150, 150, 150), 1)
+    return (
+        x1 <= x <= x2
+        and y1 <= y <= y2
+    )
 
 
-# ==================================================
-# 6. THEME BUTTON
-# ==================================================
+def select_tool(tool):
 
-def draw_theme_button(canvas, center, hovered=False):
+    global current_tool
 
-    cx, cy = center
+    if text_editing:
+        commit_text()
 
-    button_color = (90, 90, 90)
+    current_tool = tool
 
-    if hovered:
-        button_color = darken_color(button_color)
 
-    cv.circle(canvas, center, 23, button_color, -1)
-    cv.circle(canvas, center, 23, (220, 220, 220), 2)
+# =========================================================
+# 5. FOUNTAIN PEN MATHEMATICS
+# =========================================================
 
-    if dark_mode:
+def calculate_fountain_thickness(
+    previous_point,
+    current_point
+):
 
-        # Sun icon
-        sun_color = (0, 220, 255)
+    global previous_thickness
 
-        for angle in range(0, 360, 45):
+    # Extract coordinates
+    x1, y1 = previous_point
+    x2, y2 = current_point
 
-            rad = np.radians(angle)
+    # Calculate movement
+    dx = x2 - x1
+    dy = y2 - y1
 
-            x1 = int(cx + 10 * np.cos(rad))
-            y1 = int(cy + 10 * np.sin(rad))
+    # Ignore zero-length movement
+    if dx == 0 and dy == 0:
 
-            x2 = int(cx + 15 * np.cos(rad))
-            y2 = int(cy + 15 * np.sin(rad))
+        if previous_thickness is None:
+            return 2
+
+        return int(round(previous_thickness))
+
+    # Calculate movement angle in radians
+    angle = math.atan2(dy, dx)
+
+    # Thickness limits
+    minimum_thickness = 2
+
+    maximum_thickness = max(
+        minimum_thickness,
+        stroke_size * 3
+    )
+
+    # Calculate target thickness from direction
+    target_thickness = minimum_thickness + (
+        maximum_thickness - minimum_thickness
+    ) * abs(math.sin(2 * angle))
+
+    # Initialise thickness at the beginning of a stroke
+    if previous_thickness is None:
+
+        previous_thickness = minimum_thickness
+
+    # Smooth transition
+    smoothing_factor = 0.25
+
+    current_thickness = previous_thickness + (
+        smoothing_factor
+        * (target_thickness - previous_thickness)
+    )
+
+    # Save thickness for the next segment
+    previous_thickness = current_thickness
+
+    return max(
+        1,
+        int(round(current_thickness))
+    )
+
+
+def draw_fountain_stroke(
+    previous_point,
+    current_point
+):
+
+    thickness = calculate_fountain_thickness(
+        previous_point,
+        current_point
+    )
+
+    # Draw the stroke
+    cv.line(
+        canvas,
+        previous_point,
+        current_point,
+        selected_color,
+        thickness,
+        cv.LINE_AA
+    )
+
+    # Create a rounded connection at the endpoint
+    cv.circle(
+        canvas,
+        current_point,
+        max(1, thickness // 2),
+        selected_color,
+        -1,
+        cv.LINE_AA
+    )
+
+
+# =========================================================
+# 6. DRAW TOOLBAR
+# =========================================================
+
+def draw_toolbar(display):
+
+    # Toolbar background
+    cv.rectangle(
+        display,
+        (0, 0),
+        (WIDTH, TOOLBAR_HEIGHT),
+        TOOLBAR_BG,
+        -1
+    )
+
+    cv.line(
+        display,
+        (0, TOOLBAR_HEIGHT),
+        (WIDTH, TOOLBAR_HEIGHT),
+        TOOLBAR_LINE,
+        2
+    )
+
+    # -----------------------------------------------------
+    # DRAWING TOOLS
+    # -----------------------------------------------------
+
+    for tool, center in TOOL_BUTTONS.items():
+
+        x, y = center
+
+        if current_tool == tool:
+
+            cv.circle(
+                display,
+                center,
+                23,
+                (215, 220, 225),
+                -1
+            )
+
+            cv.circle(
+                display,
+                center,
+                23,
+                (150, 155, 160),
+                1
+            )
+
+        if tool == "Fountain":
+
+            points = np.array([
+                [x, y - 13],
+                [x - 10, y + 9],
+                [x, y + 5],
+                [x + 10, y + 9]
+            ], dtype=np.int32)
+
+            cv.polylines(
+                display,
+                [points],
+                True,
+                (65, 65, 65),
+                2,
+                cv.LINE_AA
+            )
 
             cv.line(
-                canvas,
-                (x1, y1),
-                (x2, y2),
-                sun_color,
+                display,
+                (x, y - 10),
+                (x, y + 7),
+                (65, 65, 65),
+                1
+            )
+
+            cv.circle(
+                display,
+                (x, y + 5),
+                2,
+                (65, 65, 65),
+                -1
+            )
+
+        elif tool == "Brush":
+
+            cv.line(
+                display,
+                (x - 9, y + 8),
+                (x + 8, y - 9),
+                (65, 65, 65),
+                4
+            )
+
+            cv.circle(
+                display,
+                (x + 8, y - 9),
+                3,
+                (65, 65, 65),
+                -1
+            )
+
+        elif tool == "Pen":
+
+            points = np.array([
+                [x - 10, y + 9],
+                [x + 9, y - 10],
+                [x + 13, y - 5],
+                [x - 5, y + 13]
+            ], dtype=np.int32)
+
+            cv.polylines(
+                display,
+                [points],
+                True,
+                (65, 65, 65),
                 2
             )
 
-        cv.circle(canvas, center, 7, sun_color, -1)
+        elif tool == "Highlighter":
 
-    else:
+            cv.line(
+                display,
+                (x - 10, y + 8),
+                (x + 8, y - 8),
+                (180, 145, 65),
+                8
+            )
 
-        # Moon icon
-        moon_color = (255, 230, 180)
+        elif tool == "Eraser":
 
-        cv.circle(canvas, center, 11, moon_color, -1)
+            points = np.array([
+                [x - 10, y + 4],
+                [x - 2, y - 10],
+                [x + 11, y + 1],
+                [x + 3, y + 12]
+            ], dtype=np.int32)
+
+            cv.polylines(
+                display,
+                [points],
+                True,
+                (90, 90, 90),
+                2
+            )
+
+        elif tool == "Text":
+
+            draw_centered_text(
+                display,
+                "T",
+                center,
+                0.8,
+                (65, 65, 65),
+                2
+            )
+
+    # -----------------------------------------------------
+    # COLOUR PALETTE
+    # -----------------------------------------------------
+
+    for i, color in enumerate(PALETTE):
+
+        center = PALETTE_POSITIONS[i]
 
         cv.circle(
-            canvas,
-            (cx + 6, cy - 5),
-            10,
-            button_color,
+            display,
+            center,
+            11,
+            color,
             -1
         )
 
+        cv.circle(
+            display,
+            center,
+            12,
+            (160, 160, 160),
+            1
+        )
 
-# ==================================================
-# 7. HIGHLIGHTER
-# ==================================================
+        if selected_color == color:
 
-def draw_highlighter(start, end):
+            cv.circle(
+                display,
+                center,
+                17,
+                (80, 80, 80),
+                2
+            )
 
-    # Darken selected colour while retaining transparency
-    highlighter_color = tuple(
-        int(channel * 0.65)
-        for channel in current_color
-    )
+    # -----------------------------------------------------
+    # CUSTOM COLOUR
+    # -----------------------------------------------------
 
-    thickness = 16
-    radius = thickness // 2
+    x, y = ADD_COLOR_POSITION
 
-    cv.line(
-        highlighter_layer,
-        start,
-        end,
-        highlighter_color,
-        thickness,
-        cv.LINE_8
-    )
-
-    # Rounded ends
     cv.circle(
-        highlighter_layer,
-        start,
-        radius,
-        highlighter_color,
+        display,
+        (x, y),
+        12,
+        (235, 235, 235),
         -1
     )
 
     cv.circle(
-        highlighter_layer,
-        end,
-        radius,
-        highlighter_color,
+        display,
+        (x, y),
+        12,
+        (155, 155, 155),
+        1
+    )
+
+    draw_centered_text(
+        display,
+        "+",
+        (x, y),
+        0.6,
+        (65, 65, 65),
+        1
+    )
+
+    # -----------------------------------------------------
+    # STROKE CONTROLS
+    # -----------------------------------------------------
+
+    draw_centered_text(
+        display,
+        "-",
+        STROKE_MINUS_POSITION,
+        0.65,
+        (65, 65, 65),
+        2
+    )
+
+    draw_centered_text(
+        display,
+        str(stroke_size),
+        (1035, 40),
+        0.45,
+        (50, 50, 50),
+        1
+    )
+
+    draw_centered_text(
+        display,
+        "+",
+        STROKE_PLUS_POSITION,
+        0.65,
+        (65, 65, 65),
+        2
+    )
+
+    cv.circle(
+        display,
+        (1035, 62),
+        max(2, min(stroke_size, 12)),
+        (80, 80, 80),
         -1
     )
 
-    # Mask
-    cv.line(
-        highlighter_mask,
-        start,
-        end,
-        255,
-        thickness
+    draw_centered_text(
+        display,
+        "SIZE",
+        (1035, 15),
+        0.25,
+        (100, 100, 100)
     )
 
-    cv.circle(highlighter_mask, start, radius, 255, -1)
-    cv.circle(highlighter_mask, end, radius, 255, -1)
+    # -----------------------------------------------------
+    # DARK / LIGHT MODE
+    # -----------------------------------------------------
+
+    x, y = THEME_POSITION
+
+    if dark_mode:
+
+        button_color = (225, 225, 225)
+        symbol_color = (35, 35, 35)
+        mode_label = "L"
+
+    else:
+
+        button_color = (65, 65, 65)
+        symbol_color = (255, 255, 255)
+        mode_label = "D"
+
+    cv.circle(
+        display,
+        (x, y),
+        11,
+        button_color,
+        -1
+    )
+
+    cv.circle(
+        display,
+        (x, y),
+        12,
+        (150, 150, 150),
+        1
+    )
+
+    draw_centered_text(
+        display,
+        mode_label,
+        (x, y),
+        0.35,
+        symbol_color,
+        1
+    )
+
+    # -----------------------------------------------------
+    # CLEAR BUTTON
+    # -----------------------------------------------------
+
+    x, y = CLEAR_POSITION
+
+    cv.circle(
+        display,
+        (x, y),
+        16,
+        (220, 220, 220),
+        -1
+    )
+
+    cv.circle(
+        display,
+        (x, y),
+        16,
+        (150, 150, 150),
+        1
+    )
+
+    draw_centered_text(
+        display,
+        "C",
+        (x, y),
+        0.45,
+        (50, 50, 50),
+        2
+    )
+
+    # -----------------------------------------------------
+    # CLEAR BUTTON TOOLTIP
+    # -----------------------------------------------------
+
+    mx, my = mouse_position
+
+    if inside_circle(
+        mx, my, CLEAR_POSITION, 20
+    ):
+
+        tooltip_x = CLEAR_POSITION[0]
+        tooltip_y = 83
+
+        cv.rectangle(
+            display,
+            (tooltip_x, tooltip_y),
+            (tooltip_x + 205, tooltip_y + 27),
+            (55, 55, 55),
+            -1
+        )
+
+        cv.putText(
+            display,
+            "Clear everything (Shortcut: C)",
+            (tooltip_x + 6, tooltip_y + 19),
+            cv.FONT_HERSHEY_SIMPLEX,
+            0.38,
+            (255, 255, 255),
+            1,
+            cv.LINE_AA
+        )
 
 
-# ==================================================
-# 8. TEXT MEASUREMENT AND WORD WRAPPING
-# ==================================================
+# =========================================================
+# 7. CUSTOM COLOUR PICKER
+# =========================================================
 
-def measure_text_width(text):
+def add_custom_color():
 
-    return cv.getTextSize(
-        text,
-        cv.FONT_HERSHEY_SIMPLEX,
-        font_size,
-        font_thickness
-    )[0][0]
+    global selected_color
+
+    root = tk.Tk()
+    root.withdraw()
+
+    chosen = colorchooser.askcolor(
+        title="Choose your drawing colour"
+    )
+
+    root.destroy()
+
+    if chosen and chosen[0]:
+
+        r, g, b = chosen[0]
+
+        new_color = (
+            int(b),
+            int(g),
+            int(r)
+        )
+
+        if new_color not in PALETTE:
+
+            PALETTE.append(new_color)
+
+            PALETTE_POSITIONS.append(
+                (665 + (len(PALETTE) - 1) * 42, 40)
+            )
+
+        selected_color = new_color
 
 
-def wrap_text(text, max_width):
+# =========================================================
+# 8. TEXT WRAPPING
+# =========================================================
+
+def wrap_text(text, max_width, scale):
 
     lines = []
 
-    # Preserve manually inserted new lines
-    paragraphs = text.split("\n")
+    for paragraph in text.split("\n"):
 
-    for paragraph in paragraphs:
-
-        words = paragraph.split()
-
-        if not words:
-            lines.append("")
-            continue
-
+        words = paragraph.split(" ")
         current_line = ""
 
         for word in words:
 
-            # Handle words wider than the box
-            if measure_text_width(word) > max_width:
+            test = (
+                word if not current_line
+                else current_line + " " + word
+            )
 
-                if current_line:
-                    lines.append(current_line)
-                    current_line = ""
+            width = cv.getTextSize(
+                test,
+                cv.FONT_HERSHEY_SIMPLEX,
+                scale,
+                1
+            )[0][0]
 
-                part = ""
+            if width <= max_width or not current_line:
 
-                for character in word:
-
-                    test_part = part + character
-
-                    if measure_text_width(test_part) <= max_width:
-                        part = test_part
-
-                    else:
-                        if part:
-                            lines.append(part)
-
-                        part = character
-
-                current_line = part
-                continue
-
-            if current_line:
-                test_line = current_line + " " + word
-            else:
-                test_line = word
-
-            if measure_text_width(test_line) <= max_width:
-                current_line = test_line
+                current_line = test
 
             else:
+
                 lines.append(current_line)
                 current_line = word
 
-        if current_line:
-            lines.append(current_line)
+        lines.append(current_line)
 
     return lines
 
 
-# ==================================================
-# 9. TEXT BOX HANDLES
-# ==================================================
+# =========================================================
+# 9. TEXT PREVIEW
+# =========================================================
 
-def get_handles(box):
-
-    x1, y1, x2, y2 = box
-
-    mid_x = (x1 + x2) // 2
-    mid_y = (y1 + y2) // 2
-
-    return {
-        "tl": (x1, y1),
-        "tm": (mid_x, y1),
-        "tr": (x2, y1),
-        "ml": (x1, mid_y),
-        "mr": (x2, mid_y),
-        "bl": (x1, y2),
-        "bm": (mid_x, y2),
-        "br": (x2, y2)
-    }
-
-
-def find_handle(x, y):
-
-    if text_box is None:
-        return None
-
-    handles = get_handles(text_box)
-
-    for name, position in handles.items():
-
-        if inside_circle(x, y, position, 10):
-            return name
-
-    return None
-
-
-def update_text_box(x, y):
-
-    global text_box
+def draw_text_preview(display):
 
     if text_box is None:
         return
 
     x1, y1, x2, y2 = text_box
 
-    # Resize according to the selected handle
-    if active_handle in ("tl", "ml", "bl"):
-        x1 = min(x, x2 - MIN_BOX_WIDTH)
-
-    if active_handle in ("tr", "mr", "br"):
-        x2 = max(x, x1 + MIN_BOX_WIDTH)
-
-    if active_handle in ("tl", "tm", "tr"):
-        y1 = min(y, y2 - MIN_BOX_HEIGHT)
-
-    if active_handle in ("bl", "bm", "br"):
-        y2 = max(y, y1 + MIN_BOX_HEIGHT)
-
-    # Keep box inside drawing area
-    x1 = max(91, x1)
-    y1 = max(16, y1)
-    x2 = min(809, x2)
-    y2 = min(584, y2)
-
-    text_box = (x1, y1, x2, y2)
-
-
-# ==================================================
-# 10. DRAW TEXT
-# ==================================================
-
-def render_text(canvas, text, box, color):
-
-    if box is None:
-        return
-
-    x1, y1, x2, y2 = box
-
-    available_width = x2 - x1 - 2 * TEXT_PADDING
-
-    lines = wrap_text(text, available_width)
-
-    (_, text_height), baseline = cv.getTextSize(
-        "Ag",
-        cv.FONT_HERSHEY_SIMPLEX,
-        font_size,
-        font_thickness
+    cv.rectangle(
+        display,
+        (x1, y1),
+        (x2, y2),
+        (0, 160, 220),
+        1
     )
 
-    line_height = text_height + baseline + 4
+    lines = wrap_text(
+        text_content,
+        max(20, x2 - x1 - 12),
+        font_size
+    )
 
-    current_y = y1 + TEXT_PADDING + text_height
+    y = y1 + 25
 
     for line in lines:
 
-        if current_y + baseline > y2 - TEXT_PADDING:
+        if y > y2 - 5:
             break
 
-        if line:
+        cv.putText(
+            display,
+            line,
+            (x1 + 6, y),
+            cv.FONT_HERSHEY_SIMPLEX,
+            font_size,
+            selected_color,
+            1,
+            cv.LINE_AA
+        )
 
-            cv.putText(
-                canvas,
-                line,
-                (x1 + TEXT_PADDING, current_y),
-                cv.FONT_HERSHEY_SIMPLEX,
-                font_size,
-                color,
-                font_thickness,
-                cv.LINE_AA
-            )
+        y += int(25 * font_size)
 
-        current_y += line_height
 
+# =========================================================
+# 10. COMMIT AND CANCEL TEXT
+# =========================================================
 
 def commit_text():
 
-    global text_input, text_box, editing_text
+    global text_box, text_content, text_editing
 
-    if text_box is not None and text_input.strip():
+    if text_box is None:
+        return
 
-        # Draw text permanently on the drawing layer
-        render_text(img, text_input, text_box, current_color)
+    x1, y1, x2, y2 = text_box
 
-        # Draw the same text into the mask
-        render_text(
-            drawing_mask,
-            text_input,
-            text_box,
-            255
+    if x2 - x1 < 20 or y2 - y1 < 20:
+
+        text_box = None
+        text_content = ""
+        text_editing = False
+        return
+
+    lines = wrap_text(
+        text_content,
+        max(20, x2 - x1 - 12),
+        font_size
+    )
+
+    y = y1 + 25
+
+    for line in lines:
+
+        if y > y2 - 5:
+            break
+
+        cv.putText(
+            canvas,
+            line,
+            (x1 + 6, y),
+            cv.FONT_HERSHEY_SIMPLEX,
+            font_size,
+            selected_color,
+            1,
+            cv.LINE_AA
         )
 
-    text_input = ""
+        y += int(25 * font_size)
+
     text_box = None
-    editing_text = False
+    text_content = ""
+    text_editing = False
 
 
 def cancel_text():
 
-    global text_input, text_box, editing_text
+    global text_box, text_content, text_editing
 
-    text_input = ""
     text_box = None
-    editing_text = False
+    text_content = ""
+    text_editing = False
 
 
-# ==================================================
-# 11. TEXT BOX PREVIEW
-# ==================================================
-
-def draw_text_box_preview(canvas):
-
-    if text_box is None:
-        return
-
-    x1, y1, x2, y2 = text_box
-
-    # Draw rectangular border
-    cv.rectangle(
-        canvas,
-        (x1, y1),
-        (x2, y2),
-        (0, 180, 255),
-        1
-    )
-
-    # Draw eight resize handles
-    handles = get_handles(text_box)
-
-    for position in handles.values():
-
-        cv.rectangle(
-            canvas,
-            (
-                position[0] - HANDLE_SIZE // 2,
-                position[1] - HANDLE_SIZE // 2
-            ),
-            (
-                position[0] + HANDLE_SIZE // 2,
-                position[1] + HANDLE_SIZE // 2
-            ),
-            (255, 255, 255),
-            -1
-        )
-
-        cv.rectangle(
-            canvas,
-            (
-                position[0] - HANDLE_SIZE // 2,
-                position[1] - HANDLE_SIZE // 2
-            ),
-            (
-                position[0] + HANDLE_SIZE // 2,
-                position[1] + HANDLE_SIZE // 2
-            ),
-            (0, 120, 255),
-            1
-        )
-
-
-# ==================================================
-# 12. CLEAR FUNCTION
-# ==================================================
+# =========================================================
+# 11. CLEAR CANVAS
+# =========================================================
 
 def clear_canvas():
 
-    img[:] = 0
-    drawing_mask[:] = 0
+    global canvas
 
-    highlighter_layer[:] = 0
-    highlighter_mask[:] = 0
-
-    cancel_text()
-
-
-# ==================================================
-# 13. MOUSE CALLBACK
-# ==================================================
-
-def draw(event, x, y, flags, param):
-
-    global drawing, mode, current_color
-    global previous_x, previous_y
-    global mouse_x, mouse_y, dark_mode
-    global text_box, text_input
-    global editing_text, creating_text_box
-    global resizing_text, box_start, active_handle
-    global font_size
-
-    mouse_x, mouse_y = x, y
-
-    if event == cv.EVENT_LBUTTONDOWN:
-
-        # ------------------------------------------
-        # TOOL BUTTONS
-        # ------------------------------------------
-
-        if inside_circle(x, y, brush_button, 23):
-
-            if editing_text:
-                commit_text()
-
-            mode = "brush"
-            return
-
-        if inside_circle(x, y, pen_button, 23):
-
-            if editing_text:
-                commit_text()
-
-            mode = "pen"
-            return
-
-        if inside_circle(x, y, highlighter_button, 23):
-
-            if editing_text:
-                commit_text()
-
-            mode = "highlighter"
-            return
-
-        if inside_circle(x, y, text_button, 23):
-
-            mode = "text"
-            return
-
-        if inside_circle(x, y, font_plus_button, 23):
-
-            font_size = min(2.0, round(font_size + 0.1, 1))
-            return
-
-        if inside_circle(x, y, font_minus_button, 23):
-
-            font_size = max(0.3, round(font_size - 0.1, 1))
-            return
-
-        if inside_circle(x, y, clear_button, 23):
-
-            clear_canvas()
-            drawing = False
-            return
-
-        if inside_circle(x, y, theme_button, 23):
-
-            dark_mode = not dark_mode
-            return
-
-        # ------------------------------------------
-        # COLOUR SELECTION
-        # ------------------------------------------
-
-        for center, color in palette:
-
-            if inside_circle(x, y, center, 21):
-
-                current_color = color
-                return
-
-        # ------------------------------------------
-        # TEXT MODE
-        # ------------------------------------------
-
-        if mode == "text" and inside_canvas(x, y):
-
-            # Check whether a resize handle was clicked
-            if text_box is not None:
-
-                handle = find_handle(x, y)
-
-                if handle is not None:
-
-                    resizing_text = True
-                    active_handle = handle
-                    editing_text = True
-                    return
-
-                # Clicking inside the box allows editing
-                x1, y1, x2, y2 = text_box
-
-                if x1 <= x <= x2 and y1 <= y <= y2:
-
-                    editing_text = True
-                    return
-
-                # Clicking outside confirms existing text
-                if editing_text:
-                    commit_text()
-
-            # Create a new box by dragging
-            box_start = (x, y)
-
-            text_box = (x, y, x + MIN_BOX_WIDTH, y + MIN_BOX_HEIGHT)
-
-            creating_text_box = True
-            editing_text = False
-            text_input = ""
-
-            return
-
-        # ------------------------------------------
-        # NORMAL DRAWING MODES
-        # ------------------------------------------
-
-        if inside_canvas(x, y):
-
-            if editing_text:
-                commit_text()
-
-            drawing = True
-
-            previous_x, previous_y = x, y
-
-            if mode == "brush":
-
-                cv.circle(img, (x, y), 10, current_color, -1)
-                cv.circle(drawing_mask, (x, y), 10, 255, -1)
-
-            elif mode == "pen":
-
-                cv.circle(img, (x, y), 1, current_color, -1)
-                cv.circle(drawing_mask, (x, y), 1, 255, -1)
-
-            elif mode == "highlighter":
-
-                draw_highlighter((x, y), (x, y))
-
-    # ==================================================
-    # MOUSE MOVE
-    # ==================================================
-
-    elif event == cv.EVENT_MOUSEMOVE:
-
-        # Create box by dragging
-        if creating_text_box and box_start is not None:
-
-            sx, sy = box_start
-
-            x1 = min(sx, x)
-            y1 = min(sy, y)
-            x2 = max(sx, x)
-            y2 = max(sy, y)
-
-            text_box = (
-                max(91, x1),
-                max(16, y1),
-                min(809, max(x1 + MIN_BOX_WIDTH, x2)),
-                min(584, max(y1 + MIN_BOX_HEIGHT, y2))
-            )
-
-        # Resize existing box
-        elif resizing_text:
-
-            update_text_box(x, y)
-
-        # Draw with brush, pen or highlighter
-        elif drawing and inside_canvas(x, y):
-
-            if mode == "brush":
-
-                cv.circle(img, (x, y), 10, current_color, -1)
-                cv.circle(drawing_mask, (x, y), 10, 255, -1)
-
-            elif mode == "pen":
-
-                cv.line(
-                    img,
-                    (previous_x, previous_y),
-                    (x, y),
-                    current_color,
-                    2
-                )
-
-                cv.line(
-                    drawing_mask,
-                    (previous_x, previous_y),
-                    (x, y),
-                    255,
-                    2
-                )
-
-            elif mode == "highlighter":
-
-                draw_highlighter(
-                    (previous_x, previous_y),
-                    (x, y)
-                )
-
-            previous_x, previous_y = x, y
-
-    # ==================================================
-    # MOUSE RELEASE
-    # ==================================================
-
-    elif event == cv.EVENT_LBUTTONUP:
-
-        drawing = False
-
-        if creating_text_box:
-
-            creating_text_box = False
-            editing_text = True
-            box_start = None
-
-        if resizing_text:
-
-            resizing_text = False
-            active_handle = None
-
-        previous_x, previous_y = -1, -1
-
-
-# ==================================================
-# 14. CREATE WINDOW
-# ==================================================
-
-cv.namedWindow("Paint", cv.WINDOW_AUTOSIZE)
-cv.setMouseCallback("Paint", draw)
-
-
-# ==================================================
-# 15. MAIN APPLICATION LOOP
-# ==================================================
-
-while True:
-
-    # Theme
-    if dark_mode:
-
-        background_color = (30, 30, 30)
-        toolbar_color = (15, 15, 15)
-
-    else:
-
-        background_color = (245, 245, 245)
-        toolbar_color = (215, 215, 215)
-
-    # Create background
-    display = np.full(
+    canvas = np.full(
         (HEIGHT, WIDTH, 3),
-        background_color,
+        background,
         dtype=np.uint8
     )
 
-    # Add brush, pen and committed text
-    drawing_pixels = drawing_mask > 0
-    display[drawing_pixels] = img[drawing_pixels]
 
-    # Add transparent highlighter strokes
-    blended = cv.addWeighted(
-        display,
-        0.55,
-        highlighter_layer,
-        0.45,
-        0
+# =========================================================
+# 12. DARK / LIGHT THEME
+# =========================================================
+
+def change_theme():
+
+    global dark_mode, background, canvas
+
+    old_background = background
+
+    dark_mode = not dark_mode
+
+    background = (
+        CANVAS_BG_DARK
+        if dark_mode
+        else CANVAS_BG_LIGHT
     )
 
-    highlighter_pixels = highlighter_mask > 0
-    display[highlighter_pixels] = blended[highlighter_pixels]
+    mask = cv.inRange(
+        canvas,
+        np.array(old_background, dtype=np.uint8),
+        np.array(old_background, dtype=np.uint8)
+    )
+
+    canvas[mask > 0] = background
+
+
+# =========================================================
+# 13. MOUSE CALLBACK
+# =========================================================
+
+def mouse_callback(event, x, y, flags, param):
+
+    global drawing, last_point
+    global selected_color, stroke_size
+    global text_box, text_content
+    global text_start, text_dragging
+    global text_editing, mouse_position
+    global previous_thickness
+
+    mouse_position = (x, y)
+
+    # -----------------------------------------------------
+    # MOUSE DOWN
+    # -----------------------------------------------------
+
+    if event == cv.EVENT_LBUTTONDOWN:
+
+        if y <= TOOLBAR_HEIGHT:
+
+            # Clear button
+            if inside_circle(
+                x, y, CLEAR_POSITION, 20
+            ):
+
+                clear_canvas()
+                cancel_text()
+                return
+
+            # Select tool
+            for tool, center in TOOL_BUTTONS.items():
+
+                if inside_circle(x, y, center, 25):
+
+                    select_tool(tool)
+                    return
+
+            # Select colour
+            for i, center in enumerate(PALETTE_POSITIONS):
+
+                if inside_circle(x, y, center, 17):
+
+                    selected_color = PALETTE[i]
+                    return
+
+            # Custom colour
+            if inside_circle(
+                x, y, ADD_COLOR_POSITION, 17
+            ):
+
+                add_custom_color()
+                return
+
+            # Decrease stroke size
+            if inside_circle(
+                x, y, STROKE_MINUS_POSITION, 20
+            ):
+
+                stroke_size = max(1, stroke_size - 1)
+                return
+
+            # Increase stroke size
+            if inside_circle(
+                x, y, STROKE_PLUS_POSITION, 20
+            ):
+
+                stroke_size = min(40, stroke_size + 1)
+                return
+
+            # Theme button
+            if inside_circle(
+                x, y, THEME_POSITION, 16
+            ):
+
+                change_theme()
+                return
+
+            return
+
+        cy = y - TOOLBAR_HEIGHT
+
+        if cy < 0 or cy >= HEIGHT:
+            return
+
+        # Commit existing text when clicking outside it
+        if text_editing:
+
+            if text_box is not None:
+
+                x1, y1, x2, y2 = text_box
+
+                if inside_rect(
+                    x, cy, (x1, y1, x2, y2)
+                ):
+
+                    return
+
+            commit_text()
+
+        # Create a text box
+        if current_tool == "Text":
+
+            text_start = (x, cy)
+            text_box = (x, cy, x, cy)
+
+            text_content = ""
+            text_dragging = True
+            text_editing = False
+
+            return
+
+        # Start a new drawing stroke
+        drawing = True
+        last_point = (x, cy)
+
+        # Reset fountain pen thickness for a new stroke
+        previous_thickness = None
+
+    # -----------------------------------------------------
+    # MOUSE MOVE
+    # -----------------------------------------------------
+
+    elif event == cv.EVENT_MOUSEMOVE:
+
+        if drawing and last_point is not None:
+
+            cy = y - TOOLBAR_HEIGHT
+
+            if cy < 0 or cy >= HEIGHT:
+                return
+
+            current_point = (x, cy)
+
+            # Eraser
+            if current_tool == "Eraser":
+
+                cv.line(
+                    canvas,
+                    last_point,
+                    current_point,
+                    background,
+                    max(10, stroke_size * 3),
+                    cv.LINE_AA
+                )
+
+            # Highlighter
+            elif current_tool == "Highlighter":
+
+                overlay = canvas.copy()
+
+                cv.line(
+                    overlay,
+                    last_point,
+                    current_point,
+                    selected_color,
+                    max(12, stroke_size * 3),
+                    cv.LINE_AA
+                )
+
+                cv.addWeighted(
+                    overlay,
+                    0.40,
+                    canvas,
+                    0.60,
+                    0,
+                    canvas
+                )
+
+            # Fountain Pen
+            elif current_tool == "Fountain":
+
+                draw_fountain_stroke(
+                    last_point,
+                    current_point
+                )
+
+            # Normal Pen
+            elif current_tool == "Pen":
+
+                cv.line(
+                    canvas,
+                    last_point,
+                    current_point,
+                    selected_color,
+                    max(1, stroke_size // 2),
+                    cv.LINE_AA
+                )
+
+            # Brush
+            else:
+
+                cv.line(
+                    canvas,
+                    last_point,
+                    current_point,
+                    selected_color,
+                    stroke_size,
+                    cv.LINE_AA
+                )
+
+            last_point = current_point
+
+        # Resize text box
+        if text_dragging and text_start is not None:
+
+            cy = max(
+                0,
+                min(HEIGHT - 1, y - TOOLBAR_HEIGHT)
+            )
+
+            x1, y1 = text_start
+
+            text_box = (
+                min(x1, x),
+                min(y1, cy),
+                max(x1, x),
+                max(y1, cy)
+            )
+
+    # -----------------------------------------------------
+    # MOUSE UP
+    # -----------------------------------------------------
+
+    elif event == cv.EVENT_LBUTTONUP:
+
+        if drawing:
+
+            drawing = False
+            last_point = None
+            previous_thickness = None
+
+        if text_dragging:
+
+            text_dragging = False
+
+            if text_box is not None:
+
+                x1, y1, x2, y2 = text_box
+
+                if (
+                    x2 - x1 >= 20
+                    and y2 - y1 >= 20
+                ):
+
+                    text_editing = True
+
+
+# =========================================================
+# 14. START APPLICATION
+# =========================================================
+
+cv.namedWindow(
+    WINDOW_NAME,
+    cv.WINDOW_AUTOSIZE
+)
+
+cv.setMouseCallback(
+    WINDOW_NAME,
+    mouse_callback
+)
+
+print("Paint application started!")
+print("--------------------------------")
+print("Fountain = Direction-based calligraphy")
+print("Brush = Normal brush")
+print("Pen = Thin pen")
+print("Highlighter = Transparent strokes")
+print("Eraser = Erase drawings")
+print("Text = Type inside a drawn box")
+print("C = Clear canvas (only outside text editing)")
+print("D = Switch theme")
+print("Q = Quit")
+print("--------------------------------")
+
+
+# =========================================================
+# 15. MAIN APPLICATION LOOP
+# =========================================================
+
+while True:
+
+    display = np.full(
+        (HEIGHT + TOOLBAR_HEIGHT, WIDTH, 3),
+        TOOLBAR_BG,
+        dtype=np.uint8
+    )
+
+    # Display canvas
+    display[
+        TOOLBAR_HEIGHT:TOOLBAR_HEIGHT + HEIGHT,
+        :
+    ] = canvas
 
     # Text preview
-    if editing_text and text_box is not None:
+    if text_box is not None:
 
-        render_text(
-            display,
-            text_input,
-            text_box,
-            current_color
-        )
+        preview = display[
+            TOOLBAR_HEIGHT:TOOLBAR_HEIGHT + HEIGHT,
+            :
+        ]
 
-        draw_text_box_preview(display)
+        draw_text_preview(preview)
 
-    # Draw toolbars
-    cv.rectangle(
-        display,
-        (0, 0),
-        (90, 600),
-        toolbar_color,
-        -1
+    # Draw toolbar
+    draw_toolbar(display)
+
+    cv.imshow(
+        WINDOW_NAME,
+        display
     )
 
-    cv.rectangle(
-        display,
-        (810, 0),
-        (900, 600),
-        toolbar_color,
-        -1
-    )
+    key = cv.waitKey(20) & 0xFF
 
-    # ------------------------------------------
-    # LEFT TOOLBAR
-    # ------------------------------------------
+    # -----------------------------------------------------
+    # TEXT INPUT HAS PRIORITY
+    # -----------------------------------------------------
 
-    draw_tool_button(
-        display,
-        brush_button,
-        "B",
-        mode == "brush",
-        inside_circle(mouse_x, mouse_y, brush_button, 23)
-    )
+    if text_editing:
 
-    draw_tool_button(
-        display,
-        pen_button,
-        "P",
-        mode == "pen",
-        inside_circle(mouse_x, mouse_y, pen_button, 23)
-    )
-
-    draw_tool_button(
-        display,
-        highlighter_button,
-        "H",
-        mode == "highlighter",
-        inside_circle(mouse_x, mouse_y, highlighter_button, 23)
-    )
-
-    draw_tool_button(
-        display,
-        text_button,
-        "T",
-        mode == "text",
-        inside_circle(mouse_x, mouse_y, text_button, 23)
-    )
-
-    draw_tool_button(
-        display,
-        font_plus_button,
-        "A+",
-        False,
-        inside_circle(mouse_x, mouse_y, font_plus_button, 23)
-    )
-
-    draw_tool_button(
-        display,
-        font_minus_button,
-        "A-",
-        False,
-        inside_circle(mouse_x, mouse_y, font_minus_button, 23)
-    )
-
-    draw_tool_button(
-        display,
-        clear_button,
-        "C",
-        False,
-        inside_circle(mouse_x, mouse_y, clear_button, 23)
-    )
-
-    # ------------------------------------------
-    # RIGHT TOOLBAR
-    # ------------------------------------------
-
-    for center, color in palette:
-
-        draw_color_button(
-            display,
-            center,
-            color,
-            current_color == color,
-            inside_circle(mouse_x, mouse_y, center, 21)
-        )
-
-    draw_theme_button(
-        display,
-        theme_button,
-        inside_circle(mouse_x, mouse_y, theme_button, 23)
-    )
-
-    # ------------------------------------------
-    # FONT SIZE INDICATOR
-    # ------------------------------------------
-
-    cv.putText(
-        display,
-        str(font_size),
-        (25, 460),
-        cv.FONT_HERSHEY_SIMPLEX,
-        0.45,
-        (220, 220, 220),
-        1
-    )
-
-    # Show application
-    cv.imshow("Paint", display)
-
-    # ------------------------------------------
-    # KEYBOARD INPUT
-    # ------------------------------------------
-
-    key = cv.waitKey(1) & 0xFF
-
-    if editing_text:
-
-        # Enter = new line
         if key == 13:
 
-            text_input += "\n"
+            # Enter = New line
+            text_content += "\n"
 
-        # Backspace = remove character
-        elif key in (8, 127):
+        elif key == 8:
 
-            text_input = text_input[:-1]
+            # Backspace = Delete character
+            text_content = text_content[:-1]
 
-        # Escape = cancel current text
         elif key == 27:
 
+            # Escape = Cancel text
             cancel_text()
 
-        # Space
-        elif key == 32:
+        elif 32 <= key <= 126:
 
-            text_input += " "
+            # Accept normal characters
+            # C, D, Q and other characters work here
+            text_content += chr(key)
 
-        # Printable English characters
-        elif 33 <= key <= 126:
-
-            text_input += chr(key)
+    # -----------------------------------------------------
+    # GLOBAL SHORTCUTS
+    # Only work outside text editing
+    # -----------------------------------------------------
 
     else:
 
-        # C = clear
-        if key == ord("c"):
-
-            clear_canvas()
-
-        # Escape = exit
-        elif key == 27:
+        if key in (ord("q"), ord("Q")):
 
             break
 
+        elif key in (ord("c"), ord("C")):
 
-# ==================================================
+            clear_canvas()
+            cancel_text()
+
+        elif key in (ord("d"), ord("D")):
+
+            change_theme()
+
+
+# =========================================================
 # 16. CLOSE APPLICATION
-# ==================================================
+# =========================================================
 
 cv.destroyAllWindows()
